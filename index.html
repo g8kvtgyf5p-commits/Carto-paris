@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cartographe de Paris — Carte Fusionnée</title>
+
+  <!-- Tailwind CSS pour l'interface responsive -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet CSS & JS (moteur vectoriel pur, zéro tuile raster) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <style>
+    :root {
+      --parchment: #f4efe6;
+      --parchment-light: #fbf8f1;
+      --parchment-dark: #e8e0d2;
+      --seine: #b8d4de;
+      --garden: #c7d9b7;
+      --building: #e8e0d2;
+      --street-unknown: #bfb5a4;
+      --street-found: #1f6f50;
+      --landmark-found: #c86d3b;
+      --metro-found: #2b5b84;
+      --ink: #2c2621;
+      --ink-muted: #786d61;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--parchment);
+      color: var(--ink);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .font-serif-paris {
+      font-family: Georgia, "Times New Roman", serif;
+    }
+
+    /* Fond parchemin pur 100% muet */
+    #map {
+      height: 100%;
+      width: 100%;
+      background-color: #f4efe6;
+      background-image: radial-gradient(rgba(181, 171, 154, 0.18) 1px, transparent 1px);
+      background-size: 28px 28px;
+      z-index: 1;
+    }
+
+    .leaflet-container {
+      background: #f4efe6 !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    /* Étiquettes permanentes uniquement pour les éléments trouvés / révélés */
+    .paris-tooltip {
+      background: rgba(251, 248, 241, 0.96);
+      border: 1px solid rgba(31, 111, 80, 0.55);
+      color: #16503a;
+      font-family: Georgia, serif;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      box-shadow: 0 2px 6px rgba(44, 38, 33, 0.12);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .paris-tooltip.landmark {
+      border-color: rgba(200, 109, 59, 0.65);
+      color: #964920;
+    }
+    .paris-tooltip.metro {
+      border-color: rgba(43, 91, 132, 0.65);
+      color: #1f4566;
+    }
+    .paris-tooltip::before { display: none; }
+
+    /* Animation d'erreur légère */
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(6px); }
+      60% { transform: translateX(-4px); }
+      80% { transform: translateX(4px); }
+    }
+    .shake { animation: shake 0.35s ease; }
+
+    /* Pion cartographe */
+    .player-marker-wrap {
+      transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.75); opacity: 0.85; }
+      100% { transform: scale(2.1); opacity: 0; }
+    }
+    .player-pulse {
+      animation: pulseRing 2s infinite ease-out;
+      transform-origin: center;
+    }
+
+    .panel-shadow {
+      box-shadow: 0 12px 32px -6px rgba(44, 38, 33, 0.18), 0 4px 12px -2px rgba(44, 38, 33, 0.08);
+    }
+
+    /* Boutons de zoom Leaflet adaptés au tactile iPad */
+    .leaflet-top.leaflet-right {
+      top: 12px;
+      right: 12px;
+    }
+    .leaflet-control-zoom {
+      border: 1px solid #d5cab6 !important;
+      border-radius: 12px !important;
+      overflow: hidden;
+      box-shadow: 0 4px 14px rgba(44, 38, 33, 0.1) !important;
+    }
+    .leaflet-control-zoom a {
+      background: rgba(244, 239, 230, 0.96) !important;
+      color: #2c2621 !important;
+      border-bottom-color: #dfd5c0 !important;
+      width: 40px !important;
+      height: 40px !important;
+      line-height: 40px !important;
+      font-size: 19px !important;
+    }
+    .leaflet-control-zoom a:hover {
+      background: #e8e0d2 !important;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(120, 109, 97, 0.32); border-radius: 999px; }
+  </style>
+</head>
+<body class="h-screen w-screen flex flex-col overflow-hidden">
+
+  <!-- ==================== EN-TÊTE ARCHITECTURAL ==================== -->
+  <header class="z-[500] bg-[#f4efe6]/95 backdrop-blur border-b border-[#d9ceb8] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-full bg-[#2c2621] text-[#f4efe6] flex items-center justify-center shrink-0 shadow-sm">
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="12" cy="12" r="9"/>
+          <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" fill="#c86d3b" stroke="#f4efe6" stroke-width="1"/>
+        </svg>
+      </div>
+      <div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h1 class="font-serif-paris font-bold text-base sm:text-lg leading-tight text-[#2c2621]">
+            Cartographe de Paris
+          </h1>
+          <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#e8e0d2] text-[#1f6f50] border border-[#d4c6aa]">
+            Carte Fusionnée
+          </span>
+        </div>
+        <p class="text-[11px] text-[#786d61] hidden sm:block">
+          Plan vectoriel 100 % muet • Données locales Netlify (1, 2, 3–20)
+        </p>
+      </div>
+    </div>
+
+    <!-- Compteurs & Boutons d'action -->
+    <div class="flex items-center gap-1.5 sm:gap-2 text-xs flex-wrap">
+      <div class="flex items-center gap-1.5 bg-white/80 border border-[#dfd5c0] rounded-lg px-2 py-1" title="Rues, avenues, boulevards, quais, ponts...">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#1f6f50]"></span>
+        <span class="text-[#786d61] hidden md:inline">Rues</span>
+        <strong id="stat-streets" class="text-[#2c2621] tabular-nums">0/0</strong>
+      </div>
+      <div class="flex items-center gap-1.5 bg-white/80 border border-[#dfd5c0] rounded-lg px-2 py-1" title="Monuments, places, parcs & jardins">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#c86d3b]"></span>
+        <span class="text-[#786d61] hidden md:inline">Monuments</span>
+        <strong id="stat-landmarks" class="text-[#2c2621] tabular-nums">0/0</strong>
+      </div>
+      <div class="flex items-center gap-1.5 bg-white/80 border border-[#dfd5c0] rounded-lg px-2 py-1" title="Stations de métro">
+        <span class="w-2.5 h-2.5 rounded-full bg-[#2b5b84]"></span>
+        <span class="text-[#786d61] hidden md:inline">Métros</span>
+        <strong id="stat-metro" class="text-[#2c2621] tabular-nums">0/0</strong>
+      </div>
+      <div class="flex items-center bg-[#2c2621] text-[#f4efe6] rounded-lg px-2.5 py-1 font-semibold tabular-nums">
+        <span id="stat-percent">0%</span>
+      </div>
+
+      <!-- Importer manuellement -->
+      <button id="btn-add-zone" title="Ajouter / fusionner un ou plusieurs fichiers .json ou .geojson" class="px-2.5 py-1.5 rounded-lg bg-[#1f6f50] hover:bg-[#17573f] text-white flex items-center gap-1 text-xs font-semibold shadow-sm transition">
+        <span>+ Ajouter un arr.</span>
+      </button>
+      <input id="file-import" type="file" accept=".json,.geojson,application/json,application/geo+json" multiple class="hidden" />
+
+      <!-- Carnet de révision -->
+      <button id="btn-list-toggle" title="Ouvrir le carnet de révision" class="px-2.5 py-1.5 rounded-lg border border-[#d4c6aa] bg-white/90 hover:bg-[#e8e0d2] text-[#2c2621] flex items-center gap-1 text-xs font-semibold transition">
+        <span>Carnet</span>
+      </button>
+
+      <!-- Sauvegarde (Export / Import progression) -->
+      <button id="btn-save-menu" title="Sauvegarder ou restaurer ma progression" class="px-2.5 py-1.5 rounded-lg border border-[#d4c6aa] bg-white/90 hover:bg-[#e8e0d2] text-[#2c2621] flex items-center gap-1 text-xs font-semibold transition">
+        <span>Sauvegarde</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== ZONE PRINCIPALE (CARTE VECTORIELLE) ==================== -->
+  <main class="relative flex-1 w-full overflow-hidden">
+
+    <div id="map"></div>
+
+    <!-- Bandeau de chargement non-bloquant (discret en haut au centre) -->
+    <div id="loading-banner" class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-[560] w-[calc(100%-2rem)] max-w-md bg-[#fbf8f1]/97 backdrop-blur border border-[#d4c6aa] rounded-2xl panel-shadow px-4 py-2.5 transition-opacity duration-300">
+      <div class="flex items-center justify-between gap-2 text-xs font-semibold text-[#2c2621] mb-1.5">
+        <span id="loading-text" class="truncate">Préparation de la carte…</span>
+        <span id="loading-pct" class="tabular-nums text-[#1f6f50]">0%</span>
+      </div>
+      <div class="w-full h-1.5 bg-[#e8e0d2] rounded-full overflow-hidden">
+        <div id="loading-bar" class="h-full bg-[#1f6f50] rounded-full transition-all duration-300" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <!-- Filtres de calques (haut gauche) -->
+    <div class="absolute top-3 left-3 z-[450] flex flex-wrap gap-1 bg-[#f4efe6]/94 backdrop-blur border border-[#d5cab6] p-1 rounded-xl shadow-sm">
+      <button data-layer="all" class="layer-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition bg-[#2c2621] text-[#f4efe6]">Tout</button>
+      <button data-layer="street" class="layer-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition text-[#5a5046] hover:bg-[#e8e0d2]">Rues</button>
+      <button data-layer="landmark" class="layer-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition text-[#5a5046] hover:bg-[#e8e0d2]">Monuments</button>
+      <button data-layer="metro" class="layer-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition text-[#5a5046] hover:bg-[#e8e0d2]">Métros</button>
+    </div>
+
+    <!-- Bouton Recentrer sur toute la carte -->
+    <button id="btn-fit-all" title="Recentrer sur l'ensemble des arrondissements" class="absolute top-[110px] right-3 z-[450] w-[42px] h-[42px] rounded-xl bg-[#f4efe6]/96 hover:bg-[#e8e0d2] border border-[#d5cab6] shadow-sm flex items-center justify-center text-[#2c2621] transition">
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
+      </svg>
+    </button>
+
+    <!-- Légende (desktop & iPad paysage) -->
+    <div class="hidden lg:flex absolute bottom-4 left-4 z-[450] flex-col gap-1 bg-[#f4efe6]/92 backdrop-blur border border-[#d5cab6] px-3 py-2.5 rounded-xl text-[11px] text-[#5a5046] shadow-sm pointer-events-none">
+      <div class="font-serif-paris font-semibold text-[#2c2621] mb-0.5">Légende</div>
+      <div class="flex items-center gap-2"><span class="w-3 h-1.5 rounded-full bg-[#1f6f50]"></span> Rue / Voie trouvée</div>
+      <div class="flex items-center gap-2"><span class="w-3 h-1.5 rounded-full bg-[#c86d3b]"></span> Monument / Parc / Place</div>
+      <div class="flex items-center gap-2"><span class="w-3 h-1.5 rounded-full bg-[#2b5b84]"></span> Station de métro</div>
+      <div class="flex items-center gap-2"><span class="w-3 h-1.5 rounded-full bg-[#bfb5a4]"></span> Inconnu (touchez pour deviner)</div>
+      <div class="border-t border-[#e2d8c5] mt-1 pt-1 flex items-center gap-2">
+        <span class="w-2.5 h-2.5 rounded-sm bg-[#b8d4de] border border-[#9ab9c5]"></span> Seine
+        <span class="w-2.5 h-2.5 rounded-sm bg-[#c7d9b7] border border-[#abc299] ml-1"></span> Jardins
+        <span class="w-2.5 h-2.5 rounded-sm bg-[#e8e0d2] border border-[#d5c9b5] ml-1"></span> Bâtiments
+      </div>
+    </div>
+
+    <!-- Toast de notification -->
+    <div id="toast" class="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-[650] opacity-0 -translate-y-2 transition-all duration-300">
+      <div id="toast-inner" class="px-4 py-2 rounded-full text-xs sm:text-sm font-medium shadow-lg border flex items-center gap-2 bg-[#2c2621] text-[#f4efe6] border-[#4a4038]">
+        <span id="toast-icon">✦</span>
+        <span id="toast-text">Message</span>
+      </div>
+    </div>
+
+    <!-- ==================== PANNEAU DE RÉPONSE ==================== -->
+    <div id="quiz-panel" class="absolute bottom-3 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-4 sm:bottom-4 z-[460] w-[calc(100%-1.5rem)] max-w-md bg-[#fbf8f1]/97 backdrop-blur border border-[#d4c6aa] rounded-2xl panel-shadow p-3.5 sm:p-4 transition-all duration-300">
+      <div class="flex items-start justify-between gap-2 mb-1.5">
+        <div class="min-w-0">
+          <span id="panel-badge" class="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#e8e0d2] text-[#1f6f50] mb-1">
+            Exploration libre
+          </span>
+          <h2 id="panel-title" class="font-serif-paris font-bold text-base sm:text-lg text-[#2c2621] leading-snug truncate">
+            Paris — Carte Fusionnée
+          </h2>
+        </div>
+        <button id="btn-panel-toggle" class="p-1.5 rounded-lg hover:bg-[#e8e0d2] text-[#786d61] shrink-0" title="Réduire / Ouvrir">
+          <svg id="panel-chevron" class="w-4 h-4 transition-transform" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
+      </div>
+
+      <div id="panel-body">
+        <p id="panel-clue" class="text-xs sm:text-[13px] text-[#5a5046] leading-relaxed mb-2.5">
+          Touchez une rue, un monument, un parc ou une station de métro sur la carte muette pour deviner son nom.
+        </p>
+
+        <div id="hint-box" class="hidden mb-2.5 px-3 py-2 rounded-xl bg-[#f0e8d5] border border-[#dfd2b8] text-xs text-[#5a5046] leading-relaxed"></div>
+
+        <form id="guess-form" class="hidden flex-col gap-2">
+          <div class="flex gap-2">
+            <input
+              id="guess-input"
+              type="text"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="Tapez le nom…"
+              class="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-[#c9bc9f] bg-white text-sm text-[#2c2621] focus:outline-none focus:ring-2 focus:ring-[#1f6f50] focus:border-[#1f6f50]"
+            />
+            <button type="submit" class="px-4 py-2.5 rounded-xl bg-[#1f6f50] hover:bg-[#17573f] text-white text-sm font-semibold transition shrink-0">
+              Valider
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-0.5">
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btn-hint" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#e8e0d2] hover:bg-[#ddd3bf] text-[#5a5046] transition">
+                💡 Indice
+              </button>
+              <button type="button" id="btn-reveal" class="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#d4c6aa] hover:bg-[#f5e6d8] text-[#c86d3b] transition">
+                Révéler
+              </button>
+            </div>
+            <button type="button" id="btn-skip" class="text-xs text-[#786d61] hover:text-[#2c2621] underline underline-offset-2 px-1 py-1">
+              Fermer
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ==================== TIROIR CARNET DE RÉVISION ==================== -->
+    <aside id="drawer" class="hidden absolute top-0 right-0 bottom-0 z-[580] w-full max-w-sm bg-[#fbf8f1]/98 backdrop-blur border-l border-[#d4c6aa] panel-shadow flex flex-col">
+      <div class="p-3.5 border-b border-[#dfd5c0] flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-serif-paris font-bold text-base text-[#2c2621]">Carnet de révision</h3>
+          <p id="drawer-subtitle" class="text-[11px] text-[#786d61]">0 lieu découvert</p>
+        </div>
+        <button id="btn-drawer-close" class="p-1.5 rounded-lg hover:bg-[#e8e0d2] text-[#5a5046]">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="px-3 pt-2.5 flex gap-1">
+        <button data-dfilter="all" class="dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-semibold bg-[#2c2621] text-[#f4efe6]">Tous</button>
+        <button data-dfilter="found" class="dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-medium bg-[#e8e0d2] text-[#1f6f50]">Trouvés</button>
+        <button data-dfilter="revealed" class="dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-medium bg-[#e8e0d2] text-[#c86d3b]">Révélés</button>
+        <button data-dfilter="unknown" class="dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-medium bg-[#e8e0d2] text-[#786d61]">À trouver</button>
+      </div>
+
+      <div class="p-3 border-b border-[#e6dcc6]">
+        <input id="drawer-search" type="text" placeholder="Rechercher un nom ou un type…" class="w-full px-3 py-2 rounded-xl border border-[#c9bc9f] bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#1f6f50]" />
+      </div>
+      <div id="drawer-list" class="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5"></div>
+    </aside>
+
+    <!-- ==================== MODALE SAUVEGARDE / PROGRESSION ==================== -->
+    <div id="save-modal" class="hidden fixed inset-0 z-[760] bg-[#2c2621]/45 backdrop-blur-xs flex items-center justify-center p-4">
+      <div class="bg-[#fbf8f1] border border-[#d4c6aa] rounded-2xl max-w-sm w-full p-5 shadow-2xl">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="font-serif-paris font-bold text-lg text-[#2c2621]">Sauvegarde & Progression</h3>
+          <button id="btn-save-close" class="p-1 rounded-lg hover:bg-[#e8e0d2] text-[#5a5046]">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+        <p class="text-xs text-[#5a5046] mb-4 leading-relaxed">
+          Votre progression est enregistrée automatiquement sur cet appareil. Utilisez les boutons ci-dessous pour la transférer vers un autre appareil.
+        </p>
+        <div class="flex flex-col gap-2">
+          <button id="btn-export-progress" class="w-full py-2.5 px-4 rounded-xl bg-[#1f6f50] hover:bg-[#17573f] text-white text-sm font-semibold transition">
+            Exporter ma progression (.json)
+          </button>
+          <button id="btn-import-progress" class="w-full py-2.5 px-4 rounded-xl border border-[#d4c6aa] bg-white hover:bg-[#e8e0d2] text-[#2c2621] text-sm font-semibold transition">
+            Importer une progression (.json)
+          </button>
+          <input id="progress-file-input" type="file" accept=".json,application/json" class="hidden" />
+          <div class="border-t border-[#e2d8c5] my-1"></div>
+          <button id="btn-reset-progress" class="w-full py-2 px-4 rounded-xl bg-[#f7e6e6] hover:bg-[#f0d0d0] text-[#8b2c2c] text-xs font-semibold transition">
+            Réinitialiser toute ma progression
+          </button>
+        </div>
+      </div>
+    </div>
+
+  </main>
+
+  <script>
+    /*************************************************************************
+     * CONFIGURATION & ÉTAT GLOBAL
+     *************************************************************************/
+    const NETLIFY_DATA_FILES = [
+      './data/1.json',
+      './data/2.json',
+      './data/3-20.json'
+    ];
+
+    const PROGRESS_KEY = 'cartographe_paris_progression_v1';
+    const DEFAULT_CENTER = [48.8584, 2.3474]; // Châtelet
+
+    const state = {
+      featuresBySig: new Map(), // déduplication globale
+      rawFeatures: [],          // toutes les géométries normalisées fusionnées
+      entities: new Map(),      // id -> { id, name, category, subType, center, layers[], weightBase }
+      discovered: {},           // id -> 'found' | 'revealed'
+      selectedId: null,
+      layerFilter: 'all',
+      drawerFilter: 'all',
+      panelCollapsed: false,
+      playerLatLng: DEFAULT_CENTER
+    };
+
+    let map = null;
+    let playerMarker = null;
+
+    const bgGroups = {
+      water: L.layerGroup(),
+      garden: L.layerGroup(),
+      building: L.layerGroup()
+    };
+    const layerGroups = {
+      street: L.layerGroup(),
+      landmark: L.layerGroup(),
+      metro: L.layerGroup()
+    };
+
+    /*************************************************************************
+     * SAUVEGARDE LOCALE (PROGRESSION UNIQUEMENT)
+     *************************************************************************/
+    function loadProgress() {
+      try {
+        const raw = localStorage.getItem(PROGRESS_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          state.discovered = parsed.discovered || parsed || {};
+        }
+      } catch (e) {
+        console.warn('Lecture progression impossible:', e);
+      }
+    }
+
+    function saveProgress() {
+      try {
+        localStorage.setItem(PROGRESS_KEY, JSON.stringify({
+          discovered: state.discovered,
+          updatedAt: new Date().toISOString()
+        }));
+      } catch (e) {
+        console.warn('Sauvegarde progression impossible:', e);
+      }
+    }
+
+    /*************************************************************************
+     * NORMALISATION & VALIDATION TOLÉRANTE
+     *************************************************************************/
+    function normalizeText(str) {
+      if (!str) return '';
+      let s = String(str)
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’\-_,./()"]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const prefixes = [
+        'rue de la ', 'rue de l ', 'rue du ', 'rue des ', 'rue de ', 'rue d ', 'rue ',
+        'avenue de la ', 'avenue de l ', 'avenue du ', 'avenue des ', 'avenue de ', 'avenue ', 'av ',
+        'boulevard de la ', 'boulevard de l ', 'boulevard du ', 'boulevard des ', 'boulevard de ', 'boulevard ', 'bd ',
+        'quai de la ', 'quai de l ', 'quai du ', 'quai des ', 'quai de ', 'quai ',
+        'place de la ', 'place du ', 'place des ', 'place de ', 'place ',
+        'pont de la ', 'pont du ', 'pont des ', 'pont de ', 'pont au ', 'pont ',
+        'passerelle de la ', 'passerelle du ', 'passerelle des ', 'passerelle de ', 'passerelle ',
+        'passage de la ', 'passage du ', 'passage des ', 'passage de ', 'passage ',
+        'galerie de la ', 'galerie du ', 'galerie des ', 'galerie de ', 'galerie ',
+        'impasse de la ', 'impasse du ', 'impasse des ', 'impasse de ', 'impasse ',
+        'cour de la ', 'cour du ', 'cour des ', 'cour de ', 'cour ',
+        'allee de la ', 'allee du ', 'allee des ', 'allee de ', 'allee ',
+        'square de la ', 'square du ', 'square des ', 'square de ', 'square ',
+        'jardin des ', 'jardin du ', 'jardin de la ', 'jardin de ', 'jardin ',
+        'parc de la ', 'parc du ', 'parc des ', 'parc de ', 'parc ',
+        'musee du ', 'musee de la ', 'musee de ', 'musee ',
+        'station ', 'metro ', 'de la ', 'du ', 'des ', 'de ', 'd ', 'la ', 'le ', 'les '
+      ];
+
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const p of prefixes) {
+          if (s.startsWith(p) && s.length > p.length + 1) {
+            s = s.slice(p.length).trim();
+            changed = true;
+            break;
+          }
+        }
+      }
+      return s;
+    }
+
+    function isAnswerMatch(userInput, targetName) {
+      const a = normalizeText(userInput);
+      const b = normalizeText(targetName);
+      if (a.length < 2 || b.length < 2) return false;
+      if (a === b) return true;
+      if (targetName.includes(' - ')) {
+        const parts = targetName.split(' - ').map(p => normalizeText(p));
+        if (parts.some(p => p.length >= 3 && p === a)) return true;
+      }
+      return false;
+    }
+
+    function makeEntityId(category, name) {
+      return `${category}:${normalizeText(name) || name.toLowerCase()}`;
+    }
+
+    function getStreetSubType(name, highwayTag) {
+      const n = name.toLowerCase();
+      if (n.startsWith('quai')) return 'Quai';
+      if (n.startsWith('pont') || n.startsWith('passerelle')) return 'Pont / Passerelle';
+      if (n.startsWith('passage')) return 'Passage';
+      if (n.startsWith('galerie')) return 'Galerie';
+      if (n.startsWith('impasse')) return 'Impasse';
+      if (n.startsWith('avenue')) return 'Avenue';
+      if (n.startsWith('boulevard')) return 'Boulevard';
+      if (n.startsWith('place')) return 'Place';
+      if (highwayTag === 'pedestrian') return 'Voie piétonne';
+      return 'Rue / Voie';
+    }
+
+    function getStreetBaseWeight(highwayTag) {
+      if (['primary', 'secondary', 'trunk'].includes(highwayTag)) return 4.6;
+      if (['tertiary', 'unclassified'].includes(highwayTag)) return 3.4;
+      if (['residential', 'living_street'].includes(highwayTag)) return 2.7;
+      if (['pedestrian', 'footway', 'path', 'cycleway'].includes(highwayTag)) return 2.0;
+      return 2.5;
+    }
+
+    /*************************************************************************
+     * INITIALISATION LEAFLET 100 % VECTORIEL (ZÉRO TUILE RASTER)
+     *************************************************************************/
+    function initMap() {
+      map = L.map('map', {
+        center: DEFAULT_CENTER,
+        zoom: 15,
+        minZoom: 12,
+        maxZoom: 19,
+        crs: L.CRS.EPSG3857,
+        preferCanvas: true,
+        zoomControl: false,
+        attributionControl: true
+      });
+
+      L.control.zoom({ position: 'topright' }).addTo(map);
+      map.attributionControl.setPrefix('Vectoriel muet © OpenStreetMap');
+
+      bgGroups.water.addTo(map);
+      bgGroups.garden.addTo(map);
+      bgGroups.building.addTo(map);
+      layerGroups.street.addTo(map);
+      layerGroups.landmark.addTo(map);
+      layerGroups.metro.addTo(map);
+
+      const playerIcon = L.divIcon({
+        className: 'player-marker-wrap',
+        html: `
+          <div class="relative w-7 h-7 flex items-center justify-center">
+            <div class="player-pulse absolute inset-0 rounded-full bg-[#1f6f50]/35"></div>
+            <div class="relative w-5 h-5 rounded-full bg-[#fbf8f1] border-[3px] border-[#2c2621] shadow-md flex items-center justify-center">
+              <div class="w-1.5 h-1.5 rounded-full bg-[#c86d3b]"></div>
+            </div>
+          </div>
+        `,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14]
+      });
+      playerMarker = L.marker(state.playerLatLng, { icon: playerIcon, zIndexOffset: 1000, interactive: false }).addTo(map);
+
+      map.on('click', () => {
+        if (state.selectedId) {
+          const prev = state.entities.get(state.selectedId);
+          state.selectedId = null;
+          if (prev) updateEntityStyle(prev);
+          updatePanel();
+        }
+      });
+    }
+
+    /*************************************************************************
+     * PARSEUR GEOJSON & OVERPASS JSON BRUT + DÉDUPLICATION
+     *************************************************************************/
+    function normalizeInputData(parsed) {
+      const out = [];
+
+      // Format GeoJSON (FeatureCollection)
+      if (parsed && parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
+        for (const f of parsed.features) {
+          if (!f || !f.geometry || !f.properties) continue;
+          const props = f.properties;
+          const osmId = f.id || props['@id'] || props.id || null;
+          const g = f.geometry;
+
+          if (g.type === 'Point' && Array.isArray(g.coordinates)) {
+            out.push({ osmId, geomType: 'Point', coords: [g.coordinates[1], g.coordinates[0]], props });
+          } else if (g.type === 'LineString' && Array.isArray(g.coordinates)) {
+            out.push({ osmId, geomType: 'LineString', coords: g.coordinates.map(c => [c[1], c[0]]), props });
+          } else if (g.type === 'MultiLineString' && Array.isArray(g.coordinates)) {
+            for (const line of g.coordinates) {
+              out.push({ osmId, geomType: 'LineString', coords: line.map(c => [c[1], c[0]]), props });
+            }
+          } else if (g.type === 'Polygon' && Array.isArray(g.coordinates) && g.coordinates[0]) {
+            out.push({ osmId, geomType: 'Polygon', coords: g.coordinates[0].map(c => [c[1], c[0]]), props });
+          } else if (g.type === 'MultiPolygon' && Array.isArray(g.coordinates)) {
+            for (const poly of g.coordinates) {
+              if (poly[0]) out.push({ osmId, geomType: 'Polygon', coords: poly[0].map(c => [c[1], c[0]]), props });
+            }
+          }
+        }
+        return out;
+      }
+
+      // Format Overpass JSON brut (elements)
+      if (parsed && Array.isArray(parsed.elements)) {
+        const nodeMap = new Map();
+        for (const el of parsed.elements) {
+          if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+            nodeMap.set(el.id, [el.lat, el.lon]);
+          }
+        }
+
+        for (const el of parsed.elements) {
+          const props = el.tags || {};
+          const osmId = `${el.type}/${el.id}`;
+
+          if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+            if (props.name) {
+              out.push({ osmId, geomType: 'Point', coords: [el.lat, el.lon], props });
+            }
+          } else if (el.type === 'way') {
+            let coords = [];
+            if (Array.isArray(el.geometry) && el.geometry.length > 0) {
+              coords = el.geometry.map(p => [p.lat, p.lon]);
+            } else if (Array.isArray(el.nodes)) {
+              coords = el.nodes.map(id => nodeMap.get(id)).filter(Boolean);
+            }
+            if (coords.length < 2) continue;
+
+            const isArea = coords.length >= 4 &&
+              (props.building || props.natural === 'water' || props.waterway === 'riverbank' || props.leisure === 'park' || props.leisure === 'garden' ||
+               (coords[0][0] === coords[coords.length - 1][0] && coords[0][1] === coords[coords.length - 1][1] && !props.highway));
+
+            out.push({ osmId, geomType: isArea ? 'Polygon' : 'LineString', coords, props });
+          }
+        }
+        return out;
+      }
+
+      return out;
+    }
+
+    function computeFeatureSignature(f) {
+      if (f.osmId) return `osm:${f.osmId}:${f.geomType}`;
+      const name = normalizeText(f.props.name || '');
+      const ref = f.geomType === 'Point' ? f.coords : (f.coords && f.coords[0]) || [0, 0];
+      return `sig:${f.geomType}:${name}:${ref[0].toFixed(4)},${ref[1].toFixed(4)}`;
+    }
+
+    function mergeFeatures(parsedData) {
+      const normalized = normalizeInputData(parsedData);
+      let added = 0;
+      for (const f of normalized) {
+        const sig = computeFeatureSignature(f);
+        if (state.featuresBySig.has(sig)) continue;
+        state.featuresBySig.set(sig, f);
+        state.rawFeatures.push(f);
+        added++;
+      }
+      return added;
+    }
+
+    /*************************************************************************
+     * RENDU SUR LA CARTE VECTORIELLE
+     *************************************************************************/
+    function getOrCreateEntity(category, name, subType, center, weightBase = 3) {
+      const id = makeEntityId(category, name);
+      if (!state.entities.has(id)) {
+        state.entities.set(id, { id, name, category, subType, center, layers: [], weightBase });
+      }
+      return state.entities.get(id);
+    }
+
+    function rebuildMap(fitToData = false) {
+      state.entities.clear();
+      Object.values(bgGroups).forEach(g => g.clearLayers());
+      Object.values(layerGroups).forEach(g => g.clearLayers());
+
+      const allLatLngs = [];
+
+      for (const f of state.rawFeatures) {
+        const p = f.props || {};
+        const name = (p.name || '').trim();
+
+        // Seine / Eau
+        if (f.geomType === 'Polygon' && (p.natural === 'water' || p.waterway === 'riverbank')) {
+          L.polygon(f.coords, {
+            color: '#9ab9c5', weight: 1, fillColor: '#b8d4de', fillOpacity: 0.94, interactive: false
+          }).addTo(bgGroups.water);
+          continue;
+        }
+
+        // Parcs & Jardins
+        if (f.geomType === 'Polygon' && (p.leisure === 'park' || p.leisure === 'garden')) {
+          const poly = L.polygon(f.coords, {
+            color: '#abc299', weight: 1, fillColor: '#c7d9b7', fillOpacity: 0.88, interactive: Boolean(name)
+          });
+          if (name) {
+            const ent = getOrCreateEntity('landmark', name, 'Jardin / Parc', f.coords[0]);
+            poly.on('click', (e) => {
+              L.DomEvent.stopPropagation(e);
+              selectEntity(ent.id, e.latlng ? [e.latlng.lat, e.latlng.lng] : f.coords[0]);
+            });
+            ent.layers.push(poly);
+            layerGroups.landmark.addLayer(poly);
+          } else {
+            poly.addTo(bgGroups.garden);
+          }
+          continue;
+        }
+
+        // Bâtiments
+        if (f.geomType === 'Polygon' && p.building) {
+          L.polygon(f.coords, {
+            color: '#d5c9b5', weight: 0.6, fillColor: '#e8e0d2', fillOpacity: 0.92, interactive: false
+          }).addTo(bgGroups.building);
+          if (!name || !(p.tourism || p.historic || p.amenity === 'theatre' || p.amenity === 'place_of_worship')) {
+            continue;
+          }
+        }
+
+        if (!name) continue;
+
+        // Stations de métro
+        if (f.geomType === 'Point' && (p.station === 'subway' || p.railway === 'station')) {
+          allLatLngs.push(f.coords);
+          const ent = getOrCreateEntity('metro', name, 'Station de métro', f.coords);
+          const marker = L.circleMarker(f.coords, {
+            radius: 7.5, weight: 2.5, color: '#f4efe6', fillColor: '#6d6559', fillOpacity: 0.96
+          });
+          marker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            selectEntity(ent.id, f.coords);
+          });
+          ent.layers.push(marker);
+          layerGroups.metro.addLayer(marker);
+          continue;
+        }
+
+        // Rues & voies nommées (zone de clic tactile élargie)
+        if (f.geomType === 'LineString' && p.highway && f.coords.length > 1) {
+          const mid = f.coords[Math.floor(f.coords.length / 2)];
+          allLatLngs.push(mid);
+          const wBase = getStreetBaseWeight(p.highway);
+          const ent = getOrCreateEntity('street', name, getStreetSubType(name, p.highway), mid, wBase);
+          if (wBase > ent.weightBase) ent.weightBase = wBase;
+
+          const poly = L.polyline(f.coords, { color: '#bfb5a4', weight: wBase, opacity: 0.94, lineCap: 'round', lineJoin: 'round' });
+          const hitPoly = L.polyline(f.coords, { color: 'transparent', weight: 18, opacity: 0 });
+          const onClick = (e) => {
+            L.DomEvent.stopPropagation(e);
+            selectEntity(ent.id, e.latlng ? [e.latlng.lat, e.latlng.lng] : mid);
+          };
+          poly.on('click', onClick);
+          hitPoly.on('click', onClick);
+          ent.layers.push(poly);
+          layerGroups.street.addLayer(poly);
+          layerGroups.street.addLayer(hitPoly);
+          continue;
+        }
+
+        // Monuments, musées, théâtres, églises, places
+        if (p.tourism || p.historic || p.amenity === 'theatre' || p.amenity === 'place_of_worship' || p.place === 'square') {
+          const latlng = f.geomType === 'Point' ? f.coords : f.coords[0];
+          if (!latlng) continue;
+          allLatLngs.push(latlng);
+
+          let subType = 'Monument';
+          if (p.tourism === 'museum') subType = 'Musée';
+          else if (p.amenity === 'theatre') subType = 'Théâtre';
+          else if (p.amenity === 'place_of_worship') subType = 'Lieu de culte';
+          else if (p.place === 'square') subType = 'Place';
+
+          const ent = getOrCreateEntity('landmark', name, subType, latlng);
+          const marker = L.circleMarker(latlng, {
+            radius: 6.5, weight: 2, color: '#f4efe6', fillColor: '#b5a387', fillOpacity: 0.95
+          });
+          marker.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            selectEntity(ent.id, latlng);
+          });
+          ent.layers.push(marker);
+          layerGroups.landmark.addLayer(marker);
+        }
+      }
+
+      // Révéler Châtelet au départ s'il est présent dans les données
+      let startEntity = null;
+      for (const ent of state.entities.values()) {
+        const n = normalizeText(ent.name);
+        if (n === 'chatelet') {
+          state.discovered[ent.id] = 'found';
+          if (!startEntity || ent.category === 'metro') startEntity = ent;
+        }
+        updateEntityStyle(ent);
+      }
+
+      if (startEntity) {
+        state.playerLatLng = startEntity.center;
+        if (playerMarker) playerMarker.setLatLng(startEntity.center);
+        if (fitToData) map.setView(startEntity.center, 15, { animate: false });
+      } else if (fitToData && allLatLngs.length > 0) {
+        const bounds = L.latLngBounds(allLatLngs);
+        if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+      }
+
+      saveProgress();
+      updateStats();
+      updatePanel();
+    }
+
+    /*************************************************************************
+     * STYLES DES ÉLÉMENTS (Rues #1f6f50, Monuments #c86d3b, Métro #2b5b84)
+     *************************************************************************/
+    function getCategoryColor(category) {
+      if (category === 'street') return '#1f6f50';
+      if (category === 'landmark') return '#c86d3b';
+      if (category === 'metro') return '#2b5b84';
+      return '#1f6f50';
+    }
+
+    function updateEntityStyle(entity) {
+      const status = state.discovered[entity.id];
+      const isSelected = state.selectedId === entity.id;
+      const foundColor = getCategoryColor(entity.category);
+
+      entity.layers.forEach((layer, idx) => {
+        if (entity.category === 'street') {
+          let color = '#bfb5a4', weight = entity.weightBase || 3, opacity = 0.92;
+          if (status) { color = foundColor; weight = (entity.weightBase || 3) + 1.4; opacity = 1; }
+          if (isSelected) { color = '#2c2621'; weight = (entity.weightBase || 3) + 3; opacity = 1; if (layer.bringToFront) layer.bringToFront(); }
+          if (layer.setStyle) layer.setStyle({ color, weight, opacity });
+        } else if (entity.category === 'metro') {
+          let fillColor = '#6d6559', radius = 7.5;
+          if (status) { fillColor = foundColor; radius = 8.5; }
+          if (isSelected) { fillColor = '#2c2621'; radius = 10.5; if (layer.bringToFront) layer.bringToFront(); }
+          if (layer.setStyle) layer.setStyle({ fillColor, radius, color: '#f4efe6', weight: 2.5, fillOpacity: 0.96 });
+        } else {
+          if (layer instanceof L.Polygon) {
+            let color = '#abc299', fillColor = '#c7d9b7', fillOpacity = 0.86;
+            if (status) { color = foundColor; fillColor = '#ecc6a6'; fillOpacity = 0.82; }
+            if (isSelected) { color = '#2c2621'; fillColor = '#e2d2c3'; fillOpacity = 0.9; if (layer.bringToFront) layer.bringToFront(); }
+            if (layer.setStyle) layer.setStyle({ color, fillColor, fillOpacity, weight: isSelected ? 3 : 1 });
+          } else {
+            let fillColor = '#b5a387', radius = 6.5;
+            if (status) { fillColor = foundColor; radius = 8; }
+            if (isSelected) { fillColor = '#2c2621'; radius = 10; if (layer.bringToFront) layer.bringToFront(); }
+            if (layer.setStyle) layer.setStyle({ fillColor, radius, color: '#f4efe6', weight: 2, fillOpacity: 0.95 });
+          }
+        }
+
+        if (idx === 0) {
+          if (status) {
+            const cls = `paris-tooltip ${entity.category}`;
+            if (!layer.getTooltip()) {
+              layer.bindTooltip(entity.name, { permanent: true, direction: 'top', offset: [0, -6], className: cls });
+            } else {
+              layer.setTooltipContent(entity.name);
+            }
+          } else if (layer.getTooltip()) {
+            layer.unbindTooltip();
+          }
+        }
+      });
+    }
+
+    function selectEntity(entityId, moveLatLng) {
+      const prevId = state.selectedId;
+      state.selectedId = entityId;
+      state.panelCollapsed = false;
+      if (prevId && state.entities.has(prevId)) updateEntityStyle(state.entities.get(prevId));
+      const ent = state.entities.get(entityId);
+      if (!ent) return;
+      updateEntityStyle(ent);
+      if (moveLatLng) {
+        state.playerLatLng = moveLatLng;
+        playerMarker.setLatLng(moveLatLng);
+      }
+      updatePanel();
+      if (!state.discovered[entityId] && window.innerWidth >= 768) {
+        setTimeout(() => document.getElementById('guess-input').focus(), 60);
+      }
+    }
+
+    function updatePanel() {
+      const badge = document.getElementById('panel-badge');
+      const title = document.getElementById('panel-title');
+      const clue = document.getElementById('panel-clue');
+      const hintBox = document.getElementById('hint-box');
+      const form = document.getElementById('guess-form');
+      const input = document.getElementById('guess-input');
+      const body = document.getElementById('panel-body');
+      const chevron = document.getElementById('panel-chevron');
+
+      body.classList.toggle('hidden', state.panelCollapsed);
+      chevron.style.transform = state.panelCollapsed ? 'rotate(180deg)' : 'rotate(0deg)';
+      hintBox.classList.add('hidden');
+
+      if (!state.selectedId || !state.entities.has(state.selectedId)) {
+        badge.textContent = 'Exploration libre';
+        badge.className = 'inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#e8e0d2] text-[#5a5046] mb-1';
+        title.textContent = 'Paris — Carte Fusionnée';
+        clue.textContent = state.rawFeatures.length > 0
+          ? 'Touchez une rue, un monument, un parc ou une station de métro sur la carte muette pour deviner son nom.'
+          : 'Aucune donnée chargée pour l’instant. Cliquez sur « + Ajouter un arr. » pour importer vos fichiers .json / .geojson.';
+        form.classList.add('hidden');
+        form.classList.remove('flex');
+        return;
+      }
+
+      const ent = state.entities.get(state.selectedId);
+      const status = state.discovered[ent.id];
+
+      if (status) {
+        const bgColor = ent.category === 'street' ? 'bg-[#1f6f50]' : ent.category === 'landmark' ? 'bg-[#c86d3b]' : 'bg-[#2b5b84]';
+        badge.textContent = `${status === 'found' ? 'Trouvé' : 'Révélé'} • ${ent.subType}`;
+        badge.className = `inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full mb-1 text-white ${bgColor}`;
+        title.textContent = ent.name;
+        clue.textContent = 'Inscrit sur votre carte ! Touchez un autre élément pour continuer.';
+        form.classList.add('hidden');
+        form.classList.remove('flex');
+      } else {
+        badge.textContent = ent.subType;
+        badge.className = 'inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#2c2621] text-white mb-1';
+        title.textContent = ent.category === 'street' ? 'Quelle est cette voie ?' : 'Quel est ce lieu ?';
+        clue.textContent = 'Saisie tolérante : accents, majuscules et préfixes (« Rue de », « Place », « Quai », « Station »…) sont ignorés.';
+        input.value = '';
+        form.classList.remove('hidden');
+        form.classList.add('flex');
+      }
+    }
+
+    function updateStats() {
+      const totals = { street: 0, landmark: 0, metro: 0 };
+      const found = { street: 0, landmark: 0, metro: 0 };
+      for (const ent of state.entities.values()) {
+        totals[ent.category]++;
+        if (state.discovered[ent.id]) found[ent.category]++;
+      }
+      const allTotal = totals.street + totals.landmark + totals.metro;
+      const allFound = found.street + found.landmark + found.metro;
+      document.getElementById('stat-streets').textContent = `${found.street}/${totals.street}`;
+      document.getElementById('stat-landmarks').textContent = `${found.landmark}/${totals.landmark}`;
+      document.getElementById('stat-metro').textContent = `${found.metro}/${totals.metro}`;
+      document.getElementById('stat-percent').textContent = `${allTotal ? Math.round((allFound / allTotal) * 100) : 0}%`;
+
+      if (!document.getElementById('drawer').classList.contains('hidden')) renderDrawer();
+    }
+
+    function showToast(text, icon = '✦', variant = 'dark') {
+      const toast = document.getElementById('toast');
+      const inner = document.getElementById('toast-inner');
+      document.getElementById('toast-text').textContent = text;
+      document.getElementById('toast-icon').textContent = icon;
+      inner.className = variant === 'success'
+        ? 'px-4 py-2 rounded-full text-xs sm:text-sm font-medium shadow-lg border flex items-center gap-2 bg-[#1f6f50] text-white border-[#17573f]'
+        : variant === 'warn'
+        ? 'px-4 py-2 rounded-full text-xs sm:text-sm font-medium shadow-lg border flex items-center gap-2 bg-[#c86d3b] text-white border-[#9f532a]'
+        : 'px-4 py-2 rounded-full text-xs sm:text-sm font-medium shadow-lg border flex items-center gap-2 bg-[#2c2621] text-[#f4efe6] border-[#4a4038]';
+
+      toast.classList.remove('opacity-0', '-translate-y-2');
+      toast.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => {
+        toast.classList.add('opacity-0', '-translate-y-2');
+        toast.classList.remove('opacity-100', 'translate-y-0');
+      }, 2600);
+    }
+
+    /*************************************************************************
+     * CHARGEMENT AUTOMATIQUE NETLIFY (./data/1.json, 2.json, 3-20.json)
+     *************************************************************************/
+    async function loadNetlifyDataFiles() {
+      const banner = document.getElementById('loading-banner');
+      const textEl = document.getElementById('loading-text');
+      const pctEl = document.getElementById('loading-pct');
+      const barEl = document.getElementById('loading-bar');
+
+      banner.classList.remove('hidden', 'opacity-0');
+      let loadedAny = false;
+
+      for (let i = 0; i < NETLIFY_DATA_FILES.length; i++) {
+        const path = NETLIFY_DATA_FILES[i];
+        const pct = Math.round(((i) / NETLIFY_DATA_FILES.length) * 100);
+        textEl.textContent = `Chargement de ${path}…`;
+        pctEl.textContent = `${pct}%`;
+        barEl.style.width = `${Math.max(pct, 8)}%`;
+
+        try {
+          const resp = await fetch(path);
+          if (!resp.ok) {
+            console.warn(`Fichier introuvable (${resp.status}):`, path);
+            continue;
+          }
+          const json = await resp.json();
+          const added = mergeFeatures(json);
+          if (added > 0) {
+            loadedAny = true;
+            rebuildMap(i === 0);
+          }
+        } catch (err) {
+          console.warn(`Chargement ignoré pour ${path}:`, err.message);
+        }
+      }
+
+      barEl.style.width = '100%';
+      pctEl.textContent = '100%';
+
+      if (loadedAny) {
+        textEl.textContent = 'Carte prête !';
+        showToast('Tous les arrondissements sont chargés.', '✓', 'success');
+      } else {
+        textEl.textContent = 'Mode manuel actif (+ Ajouter un arr.)';
+      }
+
+      setTimeout(() => {
+        banner.classList.add('opacity-0');
+        setTimeout(() => banner.classList.add('hidden'), 350);
+      }, 900);
+    }
+
+    /*************************************************************************
+     * ÉVÉNEMENTS UTILISATEUR
+     *************************************************************************/
+    // Import manuel multi-fichiers
+    document.getElementById('btn-add-zone').addEventListener('click', () => {
+      document.getElementById('file-import').click();
+    });
+    document.getElementById('file-import').addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      let totalAdded = 0;
+      for (const file of files) {
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text.trim());
+          totalAdded += mergeFeatures(parsed);
+        } catch (err) {
+          showToast(`${file.name} : format invalide`, '✕', 'warn');
+        }
+      }
+      if (totalAdded > 0) {
+        rebuildMap(true);
+        showToast(`${totalAdded} éléments fusionnés sur la carte !`, '✓', 'success');
+      }
+      e.target.value = '';
+    });
+
+    // Validation du nom
+    document.getElementById('guess-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!state.selectedId) return;
+      const ent = state.entities.get(state.selectedId);
+      if (!ent) return;
+      const input = document.getElementById('guess-input');
+      if (isAnswerMatch(input.value, ent.name)) {
+        state.discovered[ent.id] = 'found';
+        saveProgress();
+        updateEntityStyle(ent);
+        updateStats();
+        updatePanel();
+        showToast(`${ent.name} ajouté à la carte !`, '✓', 'success');
+      } else {
+        input.classList.add('shake', 'border-[#8b2c2c]');
+        setTimeout(() => input.classList.remove('shake', 'border-[#8b2c2c]'), 380);
+        showToast('Ce n’est pas ce nom… Essayez encore ou cliquez sur Indice.', '✕', 'dark');
+      }
+    });
+
+    document.getElementById('btn-hint').addEventListener('click', () => {
+      if (!state.selectedId) return;
+      const ent = state.entities.get(state.selectedId);
+      if (!ent) return;
+      const clean = normalizeText(ent.name);
+      const words = clean.split(/\s+/).filter(Boolean).length;
+      const letters = clean.replace(/\s+/g, '').length;
+      const hintBox = document.getElementById('hint-box');
+      hintBox.innerHTML = `<strong>Type :</strong> ${ent.subType} • <strong>1re lettre :</strong> « ${clean.charAt(0).toUpperCase()}… » • <strong>Mots :</strong> ${words} • <strong>Lettres :</strong> ${letters}`;
+      hintBox.classList.remove('hidden');
+    });
+
+    document.getElementById('btn-reveal').addEventListener('click', () => {
+      if (!state.selectedId) return;
+      const ent = state.entities.get(state.selectedId);
+      if (!ent) return;
+      state.discovered[ent.id] = 'revealed';
+      saveProgress();
+      updateEntityStyle(ent);
+      updateStats();
+      updatePanel();
+      showToast(`Révélé : ${ent.name}`, 'i', 'warn');
+    });
+
+    document.getElementById('btn-skip').addEventListener('click', () => {
+      if (state.selectedId && state.entities.has(state.selectedId)) {
+        const prev = state.entities.get(state.selectedId);
+        state.selectedId = null;
+        updateEntityStyle(prev);
+      }
+      updatePanel();
+    });
+
+    document.getElementById('btn-panel-toggle').addEventListener('click', () => {
+      state.panelCollapsed = !state.panelCollapsed;
+      updatePanel();
+    });
+
+    document.getElementById('btn-fit-all').addEventListener('click', () => rebuildMap(true));
+
+    // Filtres de calques
+    document.querySelectorAll('.layer-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const layer = btn.dataset.layer;
+        state.layerFilter = layer;
+        document.querySelectorAll('.layer-btn').forEach(b => {
+          b.className = 'layer-btn px-2.5 py-1.5 rounded-lg text-xs font-medium transition text-[#5a5046] hover:bg-[#e8e0d2]';
+        });
+        btn.className = 'layer-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition bg-[#2c2621] text-[#f4efe6]';
+
+        ['street', 'landmark', 'metro'].forEach(k => {
+          if (layer === 'all' || layer === k) {
+            if (!map.hasLayer(layerGroups[k])) map.addLayer(layerGroups[k]);
+          } else {
+            if (map.hasLayer(layerGroups[k])) map.removeLayer(layerGroups[k]);
+          }
+        });
+      });
+    });
+
+    // Carnet de révision
+    function renderDrawer() {
+      const q = normalizeText(document.getElementById('drawer-search').value);
+      const listEl = document.getElementById('drawer-list');
+      listEl.innerHTML = '';
+
+      const allItems = [...state.entities.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      const discoveredCount = allItems.filter(e => state.discovered[e.id]).length;
+      document.getElementById('drawer-subtitle').textContent = `${discoveredCount} découvert(s) sur ${allItems.length}`;
+
+      let filtered = allItems;
+      if (state.drawerFilter === 'found') filtered = allItems.filter(e => state.discovered[e.id] === 'found');
+      else if (state.drawerFilter === 'revealed') filtered = allItems.filter(e => state.discovered[e.id] === 'revealed');
+      else if (state.drawerFilter === 'unknown') filtered = allItems.filter(e => !state.discovered[e.id]);
+
+      if (q) {
+        filtered = filtered.filter(e =>
+          (state.discovered[e.id] && normalizeText(e.name).includes(q)) ||
+          normalizeText(e.subType).includes(q)
+        );
+      }
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="text-xs text-[#786d61] text-center py-6">Aucun élément trouvé.</div>`;
+        return;
+      }
+
+      for (const ent of filtered.slice(0, 400)) {
+        const status = state.discovered[ent.id];
+        const row = document.createElement('button');
+        row.className = 'w-full text-left px-3 py-2 rounded-xl border border-[#e4dac4] bg-white hover:bg-[#f3ede0] flex items-center justify-between gap-2 transition';
+        const displayName = status ? ent.name : `??? (${ent.subType})`;
+        const dotColor = status ? (ent.category === 'street' ? 'bg-[#1f6f50]' : ent.category === 'landmark' ? 'bg-[#c86d3b]' : 'bg-[#2b5b84]') : 'bg-[#bfb5a4]';
+        row.innerHTML = `
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-medium text-[#2c2621] truncate">${displayName}</div>
+            <div class="text-[10px] text-[#786d61]">${ent.subType}</div>
+          </div>
+          <span class="shrink-0 w-2.5 h-2.5 rounded-full ${dotColor}"></span>
+        `;
+        row.addEventListener('click', () => {
+          document.getElementById('drawer').classList.add('hidden');
+          map.flyTo(ent.center, 17, { duration: 0.65 });
+          selectEntity(ent.id, ent.center);
+        });
+        listEl.appendChild(row);
+      }
+    }
+
+    document.querySelectorAll('.dfilter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.drawerFilter = btn.dataset.dfilter;
+        document.querySelectorAll('.dfilter-btn').forEach(b => {
+          b.className = 'dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-medium bg-[#e8e0d2] text-[#5a5046]';
+        });
+        btn.className = 'dfilter-btn flex-1 py-1 rounded-lg text-[11px] font-semibold bg-[#2c2621] text-[#f4efe6]';
+        renderDrawer();
+      });
+    });
+
+    document.getElementById('btn-list-toggle').addEventListener('click', () => {
+      document.getElementById('drawer').classList.remove('hidden');
+      renderDrawer();
+    });
+    document.getElementById('btn-drawer-close').addEventListener('click', () => {
+      document.getElementById('drawer').classList.add('hidden');
+    });
+    document.getElementById('drawer-search').addEventListener('input', renderDrawer);
+
+    // Modale Sauvegarde (Export / Import progression / Reset)
+    document.getElementById('btn-save-menu').addEventListener('click', () => {
+      document.getElementById('save-modal').classList.remove('hidden');
+    });
+    document.getElementById('btn-save-close').addEventListener('click', () => {
+      document.getElementById('save-modal').classList.add('hidden');
+    });
+
+    document.getElementById('btn-export-progress').addEventListener('click', () => {
+      const payload = { app: 'cartographe_paris_progression', discovered: state.discovered, exportedAt: new Date().toISOString() };
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cartographe_paris_progression.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Progression exportée !', '✓', 'success');
+    });
+
+    document.getElementById('btn-import-progress').addEventListener('click', () => {
+      document.getElementById('progress-file-input').click();
+    });
+    document.getElementById('progress-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse((await file.text()).trim());
+        state.discovered = parsed.discovered || parsed || {};
+        saveProgress();
+        rebuildMap(false);
+        document.getElementById('save-modal').classList.add('hidden');
+        showToast('Progression restaurée !', '✓', 'success');
+      } catch {
+        showToast('Fichier de progression invalide.', '✕', 'warn');
+      }
+      e.target.value = '';
+    });
+
+    document.getElementById('btn-reset-progress').addEventListener('click', () => {
+      state.discovered = {};
+      state.selectedId = null;
+      localStorage.removeItem(PROGRESS_KEY);
+      rebuildMap(false);
+      document.getElementById('save-modal').classList.add('hidden');
+      showToast('Progression réinitialisée.', '↺', 'dark');
+    });
+
+    /*************************************************************************
+     * DÉMARRAGE AUTOMATIQUE
+     *************************************************************************/
+    window.addEventListener('DOMContentLoaded', () => {
+      initMap();
+      loadProgress();
+      loadNetlifyDataFiles();
+    });
+  </script>
+</body>
+</html>
